@@ -1,6 +1,6 @@
 # 上下文压缩对比
 
-状态为**实施中**。已通过样本读取与校验验收，下一项是评分与汇总。本地样本为 199,994 token、18 道题。 [历史样本与标准答案](context-compaction-sample.md)
+状态为**实施中**。样本读取与校验、评分与汇总已通过离线验收，下一项是运行编排与恢复。本地样本为 199,994 token、18 道题。 [历史样本与标准答案](context-compaction-sample.md)
 
 ## 要回答的问题
 
@@ -49,6 +49,8 @@ DSH 和 Pi 都会按合法的消息边界划分，配置值是保留目标。运
 | `questions.json` | `{ [questionId]: string }`。按题号升序拼成一条用户消息，第一段固定为「请根据上文回答。只输出以题号为键的 JSON 对象，答案用字符串表示，未知填 null。」随后每行一个 `<题号> <题目>`，用 LF 连接。各组、各分支共用这一字符串，记录 UTF-8 SHA-256。 |
 | `answers.json` | `{ [questionId]: { answer: string; accept: string[]; evidence: { message: number; excerpt: string } } }`。校验题号集合一致、证据行有效且包含摘录。按证据在原历史中的 token 位置归段。适配器只接收提问文本，评分器读取此文件。 |
 | `manifest.json` | 启动时重算三个输入文件的 SHA-256，比对 `historySha256`、`questionsSha256`、`answersSha256`，并比对 `messages`。试跑在完整样本校验之后截取，保留原消息编号。 |
+
+评分用 `js-tiktoken@1.0.21` 的 `o200k_base` 对各条消息的正文分别计数。证据位置取前序消息的累计 token 数，加上证据摘录首次出现之前的正文 token 数。用完整历史的正文 token 数划出等长的前、中、后三段。试跑沿用同一分段。
 
 ### 运行器调用的适配器接口
 
@@ -221,7 +223,7 @@ sequenceDiagram
 | Codex 输入 | 按 `threadId`、`turnId` 匹配 `thread/tokenUsage/updated`，用追踪确认属于首个普通请求。读取 `tokenUsage.last.inputTokens`，其内已计缓存。记录 `cachedInputTokens` 和原始追踪，遇到同轮多次请求按请求证据取首笔。 |
 | DSH 输入 | 取 `dsh-llm-pi-ai` 路由首个普通请求终态的 `inputTokens + cacheReadTokens + cacheWriteTokens`。有终态用量时，省略的缓存字段按零处理。 |
 | Pi 输入 | 取首个普通请求最终 assistant message 的 `usage.input + usage.cacheRead + usage.cacheWrite`。Codex 路由的原始 Responses `input_tokens` 可供交叉核对。 |
-| 节省与余量 | `savedInput = before.inputTotal - after.inputTotal`，保留负值。`headroom = commonWindow - referenceOutputReserve - after.inputTotal`，其中 `commonWindow` 取已核对的三端有效窗口最小值，`referenceOutputReserve` 取本批普通请求有效预留的最大值。窗口或预留无法核对时保留输入与节省量，余量记为空。空会话用量作为宿主开销单独展示。 |
+| 节省与余量 | 对照组、实验组均为 `ok` 且有普通用量时计算 `savedInput = before.inputTotal - after.inputTotal`，保留负值。`headroom = commonWindow - referenceOutputReserve - after.inputTotal`，按实验组已记录的输入量计算。其中 `commonWindow` 取已核对的三端有效窗口最小值，`referenceOutputReserve` 取本批普通请求有效预留的最大值。窗口或预留无法核对时余量记为空。空会话用量作为宿主开销单独展示。 |
 | 保留与得分 | 按持久化消息 ID 或位置追溯未改写的原文，记录实际消息 ID 和统一 tokenizer 的原文估算量。Codex opaque 压缩项记录类型和位置，内部内容及 token 数未知。报告两阶段各段答对数，以及从答对变为答错、缺答或格式错误的题号。压缩用量单独记录，允许缺失。 |
 
 输入统计基于普通推理的单笔服务端用量，同轮累计快照只用来核对。压缩次数按成功提交的检查点计量，摘要用量按证据分别标为逐笔或汇总。发生额外压缩、摘要回退或模型重新路由时，该分支记为失败并保留证据。请求成功但拿不到匹配用量时保留答题结果，用量标为缺失。 [Codex 用量事件](https://learn.chatgpt.com/docs/app-server#turn-events) · [DSH 用量映射](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/llm/llm-pi-ai/src/stream.ts) · [Pi Responses 用量映射](https://github.com/earendil-works/pi/blob/v1.8.0/packages/ai/src/api/openai-responses-shared.ts#L635-L658)
@@ -307,7 +309,7 @@ type AttemptResult = {
 | 步骤 | 实现落点与出口 | 当前验收 |
 |---|---|---|
 | 样本读取与校验 | 加载已有历史和题库，核对哈希、序列与题目出处，能从原样本取连续试跑区间。 | 通过离线验收。31 项测试通过，完整样本回读 1,165 条消息、18 道题。验证了第 29–59 条消息的连续区间与第 01、02 题，完整样本的三份文件哈希与清单一致。 |
-| 评分与汇总 | 校验回答格式和逐题得分，能从 JSONL 重建分段得分、输入用量和配对指标。 | 未执行 |
+| 评分与汇总 | 校验回答格式和逐题得分，能从 JSONL 重建分段得分、输入用量和配对指标。 | 通过离线验收。49 项测试通过，覆盖题目评分、尝试选择、用量缺失与路由预检失败。实际样本本地复算 199,994 token，前、中、后各 6 题。 |
 | 运行编排与恢复 | 以协议回放数据核对三种分支、失败写入、恢复与汇总，用本地验证覆盖关键状态。 | 未执行 |
 | Codex 适配器 | 核对注入与回读、RPC 完成事件、远端压缩项和首笔请求用量的采集。 | 未执行 |
 | DSH 适配器 | 核对事件回放、两种保留设置实际切点的差异和首笔请求的用量采集。 | 未执行 |

@@ -1,6 +1,6 @@
 # Agent 上下文压缩实验
 
-本仓库专门比较 Codex CLI、DSH 和 Pi 的上下文压缩。首轮使用 [200k 纯文本会话](docs/context-compaction.md) 做对照，状态为待实施。
+本仓库专门比较 Codex CLI、DSH 和 Pi 的上下文压缩。首轮使用约 200k token 的纯文本会话做对照，实施进度与验收记录见[实验方案](docs/context-compaction.md)。
 
 ## 本地环境
 

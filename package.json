@@ -9,5 +9,8 @@
   "devDependencies": {
     "@types/node": "^24.0.0",
     "typescript": "7.0.2"
+  },
+  "dependencies": {
+    "js-tiktoken": "1.0.21"
   }
 }

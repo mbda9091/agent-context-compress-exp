@@ -32,6 +32,8 @@ export type SampleSelection = {
 
 export type LoadedSample = {
   messages: SampleMessage[];
+  /** Complete history when `messages` is narrowed by a selection. */
+  fullMessages?: SampleMessage[];
   questions: Record<string, string>;
   answers: Record<string, SampleAnswer>;
   historySha256: string;
@@ -129,6 +131,7 @@ export async function loadSample(
 
   return {
     messages: selectedMessages,
+    ...(selectedRange === null ? {} : { fullMessages: messages }),
     questions,
     answers,
     historySha256,
