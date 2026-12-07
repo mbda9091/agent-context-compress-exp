@@ -372,23 +372,6 @@ class CodexSession implements Session {
       read,
       items.map((item) => item.id),
     );
-    for (let index = 0; index < messages.length; index += 1) {
-      const expected = messages[index];
-      const actual = read.messages[index];
-      if (
-        expected === undefined ||
-        actual === undefined ||
-        expected.role !== actual.role ||
-        expected.text !== actual.text
-      ) {
-        throw new AdapterError({
-          status: 'failed',
-          code: 'HISTORY_MISMATCH',
-          evidence:
-            this.readbackEvidence === null ? [] : [this.readbackEvidence],
-        });
-      }
-    }
     this.baselineOffset = baseline;
     this.importedMessages = [...messages];
     this.injectedIds = items.map((item) => item.id);

@@ -1171,7 +1171,7 @@ async function importAndCheck(ctx: RunContext, state: AttemptState): Promise<voi
     imported,
   );
   state.history = history;
-  if (history.firstMismatch !== null) {
+  if (history.projectedSha256 !== history.expectedSha256) {
     setFailure(state, 'failed', 'HISTORY_MISMATCH', 'import');
     return;
   }
@@ -1512,29 +1512,31 @@ function buildHistoryCheck(
 ): HistoryCheck {
   const projectedSha256 = hashHistory(actual);
   let firstMismatch: HistoryCheck['firstMismatch'] = null;
-  const common = Math.min(expected.length, actual.length);
-  for (let index = 0; index < common; index += 1) {
-    const left = expected[index];
-    const right = actual[index];
-    if (left === undefined || right === undefined) {
-      break;
+  if (projectedSha256 !== expectedSha256) {
+    const common = Math.min(expected.length, actual.length);
+    for (let index = 0; index < common; index += 1) {
+      const left = expected[index];
+      const right = actual[index];
+      if (left === undefined || right === undefined) {
+        break;
+      }
+      if (right.role !== left.role) {
+        firstMismatch = { message: sampleMessageAt(expected, imported, index), field: 'role' };
+        break;
+      }
+      if (right.text !== left.text) {
+        firstMismatch = { message: sampleMessageAt(expected, imported, index), field: 'text' };
+        break;
+      }
     }
-    if (right.role !== left.role) {
-      firstMismatch = { message: sampleMessageAt(expected, imported, index), field: 'role' };
-      break;
+    if (firstMismatch === null && expected.length !== actual.length) {
+      const index = Math.min(expected.length, actual.length);
+      const message =
+        index < expected.length
+          ? sampleMessageAt(expected, imported, index)
+          : (expected.at(-1)?.sampleMessage ?? imported.at(-1)?.sampleMessage ?? 0) + 1;
+      firstMismatch = { message, field: 'count' };
     }
-    if (right.text !== left.text) {
-      firstMismatch = { message: sampleMessageAt(expected, imported, index), field: 'text' };
-      break;
-    }
-  }
-  if (firstMismatch === null && expected.length !== actual.length) {
-    const index = Math.min(expected.length, actual.length);
-    const message =
-      index < expected.length
-        ? sampleMessageAt(expected, imported, index)
-        : (expected.at(-1)?.sampleMessage ?? imported.at(-1)?.sampleMessage ?? 0) + 1;
-    firstMismatch = { message, field: 'count' };
   }
   return {
     expectedSha256,
