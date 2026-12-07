@@ -7,7 +7,7 @@
 使用 Node.js 24、TypeScript 和 `package.json` 指定的 pnpm。在仓库根目录安装依赖。
 
 ```sh
-pnpm install --frozen-lockfile
+pnpm install --frozen-lockfile --ignore-scripts
 ```
 
 [AGENTS.md](AGENTS.md) 记录仓库结构、运行隔离和实验结果的管理方式。

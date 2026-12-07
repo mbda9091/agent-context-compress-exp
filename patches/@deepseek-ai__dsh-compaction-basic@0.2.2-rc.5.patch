@@ -1,0 +1,24 @@
+diff --git a/lib/index.js b/lib/index.js
+index b1970a744502d15e5e18782c485b9dfbe2ae9cc4..7610de9582e5457440febe2ac84329c4407bac47 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -1006,7 +1006,18 @@ var BasicCompactionEngine = class extends CompactionEngine {
+ 				const operationSignal = AbortSignal.any([agentSignal, signal]);
+ 				try {
+ 					operationSignal.throwIfAborted();
+-					const range = selectCompactableRange(agent.session, this.ctx.tokenMeter.measure(agent.session), 0);
++					const header = agent.session.requestHeader();
++					this.lastRetainTarget = null;
++					if (header === void 0) throw new Error("compaction target evidence missing: request header");
++					const policy = resolveTargetPolicy(this.config, header.config);
++					const info = await this.ctx.llm.resolveModelInfo(header.config.provider, header.config.model, operationSignal);
++					const window = info.context?.contextWindow;
++					if (typeof window !== "number" || !Number.isFinite(window) || window <= 0) throw new Error("compaction target evidence missing: model context window");
++					if (header.config.maxTokens === void 0 && info.defaultMaxTokens === void 0) throw new Error("compaction target evidence missing: default output reservation");
++					const spec = resolveCompactSpec(policy, window, reservedCompletionTokens(header, info.defaultMaxTokens));
++					if (!Number.isInteger(spec.retainTokens) || spec.retainTokens <= 0) throw new Error("compaction target evidence missing: retain target");
++					this.lastRetainTarget = spec.retainTokens;
++					const range = selectCompactableRange(agent.session, this.ctx.tokenMeter.measure(agent.session), spec.retainTokens);
+ 					if (range === null) return null;
+ 					return await compactSurfaceRegion(this.regionDependencies(), agent.session, range.start, range.end, agent, {
+ 						owner: null,

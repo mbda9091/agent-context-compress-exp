@@ -1,0 +1,52 @@
+diff --git a/lib/index.js b/lib/index.js
+index 75070c1b8ae98ebc57cc9f492635ead05a7c3521..12d8aaa3a3d2875a17f07feccb5b78ba0e05d3c8 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -16,6 +16,10 @@ import { createHash } from "node:crypto";
+ import { homedir } from "node:os";
+ import { access } from "node:fs/promises";
+ import { resolve } from "node:path";
++let __payloadObserver = null;
++function setPiAiPayloadObserver(observer) {
++	__payloadObserver = observer;
++}
+ //#region lib/types/replay.js
+ /**
+ * Durable pi-ai replay metadata and assistant-history reconstruction.
+@@ -2139,6 +2143,18 @@ var PiAiAdapter = class extends LlmAdapter {
+ 						count
+ 					});
+ 				});
+ 				const iterator = toStreamChunks(snapshot.models.streamSimple(model, context, {
+ 					...profileOptions(profile, reasoning, apiKey),
++					onPayload: (payload, sentModel) => {
++						__payloadObserver?.({
++							payload,
++							model: sentModel.id,
++							api: sentModel.api,
++							baseUrl: sentModel.baseUrl,
++							provider: options.provider,
++							sourceMessages: options.messages,
++							purpose: options.purpose
++						});
++						return void 0;
++					},
+ 					...options.temperature === void 0 ? {} : { temperature: options.temperature },
+@@ -3167,4 +3179,4 @@ function apply(ctx, config) {
+ 	});
+ }
+ //#endregion
+-export { Config, PiAiAdapter, apply, inject, name, recordKeyFor, supportedProtocols };
++export { Config, PiAiAdapter, apply, inject, name, recordKeyFor, setPiAiPayloadObserver, supportedProtocols };
+diff --git a/lib/types/index.d.ts b/lib/types/index.d.ts
+index 9fb30aa345824fecb48602e49c3c3c3cba8b5be4..50c21a00de372c33c545a3e747ca4d209c7213aa 100644
+--- a/lib/types/index.d.ts
++++ b/lib/types/index.d.ts
+@@ -8,6 +8,7 @@ export { Config } from './config.ts';
+ export type { Options, PiAiCompatProfile, PiAiModality, PiAiModelOverride, PiAiModelProfile, PiAiProviderProfile, PiAiReasoningEfforts, PiAiThinkingFormat, ResolvedPiAiProviderProfile, } from './config.ts';
+ export { recordKeyFor } from './auth.ts';
+ export { supportedProtocols } from './provider.ts';
++export declare function setPiAiPayloadObserver(observer: ((payload: unknown) => void) | null): void;
+ export declare const name = "llm-pi-ai";
+ export declare const inject: string[];
+ declare module '@deepseek-ai/cordis' {
