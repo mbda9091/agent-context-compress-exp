@@ -1,6 +1,6 @@
 # 上下文压缩对比
 
-状态为**实施中**。样本校验、评分汇总、运行编排与恢复已通过离线验收。Codex 适配器已通过本机回环验收，下一项是 DSH 适配器。本地样本为 199,994 token、18 道题。 [历史样本与标准答案](context-compaction-sample.md)
+状态为**实施中**。样本校验、评分汇总、运行编排与恢复已通过离线验收。Codex、DSH 和 Pi 适配器均已通过本机回环验收。下一项是真实路由试跑。本地样本为 199,994 token、18 道题。 [历史样本与标准答案](context-compaction-sample.md)
 
 ## 要回答的问题
 
@@ -151,7 +151,7 @@ Codex 的 App Server 字段以本机生成协议和离线回执为准。DSH 的�
 
 `compactNow(agent, signal)` 原版把保留目标传成 `0`。给根锁文件中的 `dsh-compaction-basic` 加实验补丁，在此处从 `agent.session.requestHeader()` 读取路由，按 `ctx.llm.resolveModelInfo()` 的窗口和输出默认值执行 `resolveTargetPolicy`、`resolveCompactSpec`，把 `spec.retainTokens` 交给原切段函数。两组共用补丁并设置 `auto: false`。保留默认比例的组与固定 `20000` 的组分别记录解析值、原文切点和实际保留量。等待同一 `compactionId` 的 `compaction/start`、`compaction/summary`、`compaction/end` 及 flush，随后用 `deriveMessages()` 验证已替换部分历史。路由缺失或压缩返回 `null` 时，记录失败阶段。
 
-发题用 `agent.followup(createUserMessage(...))`，等待 `agent.whenIdle()` 及本轮 `turn/end`。订阅 `agent/assistant-stream`，用 `frame.attemptId` 和其结束帧的 `outcome.seq` 关联本轮首个 `assistant/message` 的 `data.usage`。若先出现 `assistant/attempt`，保留首笔失败证据。为采集最终请求，拟在固定版 `dsh-llm-pi-ai` 的 `streamWithSnapshot()` 透传只读 `onPayload` 观察器，记录 `streamSimple()` 交给 provider 的请求体以及实际模型 ID。该观察器与保留补丁一并锁定版本和哈希。 [DSH 会话事件用例](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/compaction/compaction-basic/tests/manual-compaction.spec.ts#L159-L187) · [手动压缩入口](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/compaction/compaction-basic/src/index.ts#L374-L413) · [路由适配器](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/llm/llm-pi-ai/src/adapter.ts)
+发题用 `agent.followup(createUserMessage(...))`，等待 `agent.whenIdle()` 及本轮 `turn/end`。订阅 `agent/assistant-stream`，用 `frame.attemptId` 和其结束帧的 `outcome.seq` 关联本轮首个 `assistant/message` 的 `data.usage`。若先出现 `assistant/attempt`，保留首笔失败证据。为采集最终请求，在固定版 `dsh-llm-pi-ai` 的 `streamWithSnapshot()` 透传只读 `onPayload` 观察器，记录 `streamSimple()` 交给 provider 的请求体以及实际模型 ID。该观察器与保留补丁的版本和哈希已锁定。 [DSH 会话事件用例](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/compaction/compaction-basic/tests/manual-compaction.spec.ts#L159-L187) · [手动压缩入口](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/compaction/compaction-basic/src/index.ts#L374-L413) · [路由适配器](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/llm/llm-pi-ai/src/adapter.ts)
 
 ### Pi SDK
 
@@ -326,7 +326,7 @@ type AttemptResult = {
 | 运行编排与恢复 | 以协议回放数据核对三种分支、失败写入、恢复与汇总，用本地验证覆盖关键状态。 | 通过离线验收。84 项测试通过，覆盖一次压缩、历史回读、路由和容量核对、部分证据落盘、超时回收及恢复。 |
 | Codex 适配器 | 核对注入与回读、RPC 完成事件、远端压缩项和首笔请求用量的采集。 | 通过本机回环验收。105 项测试通过。以实际 CLI `0.174.0` 接本机 Responses 测试服务，分别核对空会话、对照组历史哈希、实验组的一次原生压缩与答题检查点。 |
 | DSH 适配器 | 核对事件回放、两种保留设置实际切点的差异和首笔请求的用量采集。 | 通过本机回环验收。116 项测试通过。以 `0.2.2-rc.5` 在回环模型的同一窗口下验证默认 26,880 和固定 20,000 token 产生不同切点，并核对答题请求中的检查点与首笔用量。 |
-| Pi 适配器 | 核对 SDK 历史回读、内置摘要检查点、保留边界和普通请求用量。 | 未执行 |
+| Pi 适配器 | 核对 SDK 历史回读、内置摘要检查点、保留边界和普通请求用量。 | 通过本机回环验收。2 项定向测试通过。以实际 SDK `1.8.0` 核对连续同角色消息的回读、一次内置摘要生成、切点后的原文、实际答题请求和首笔用量。 |
 | 真实路由试跑 | 用独立配置准备凭据。先核对实际模型、路由、窗口和输出预留，再从现有历史读取一段足以触发四种配置压缩的连续消息，选用出处落在该段内的现有题目。以两种 DSH 实际保留目标和 Pi 默认保留目标的最大值为下限，留出完整的可压缩旧消息。四种配置须核对历史、压缩路径、下一次普通推理的用量和得分。 | 未执行 |
 | 正式对照 | 使用已冻结的会话样本和题目。同一批跑四种压缩配置，每种各测一次空会话基线、对照组和实验组。确认完整约 200k 历史进入对照组的普通推理请求，且实验组的压缩路径、压缩后用量和答题结果都能回溯。回写实测版本、实现提交、验收基线、运行 ID、证据路径和仍待验证的情况。首轮单次观测作为描述性结果。 | 未执行 |
 
