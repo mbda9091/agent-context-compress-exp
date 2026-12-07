@@ -28,7 +28,7 @@ DSH 和 Pi 都会按合法的消息边界划分，配置值是保留目标。运
 
 ## 运行入口与输入协议
 
-拟新增入口 `node src/run.ts --mode <offline|smoke|full> --config <path>`。`offline` 用本地样本和协议回放，`smoke` 对已有样本的同一连续区间调用真实模型，`full` 使用完整历史和 18 道题。追加 `--resume <run-id>` 恢复同一批。路径相对于仓库根目录解析，样本和宿主配置集中在本地文件，真实模型 ID 从配置传入。
+入口为 `node src/run.ts --mode <smoke|full> --config <path> [--resume <run-id>]`。`smoke` 对已有样本的同一连续区间调用真实模型，`full` 使用完整历史和 18 道题；`full` 忽略配置中的 `smoke` 子区间。路径相对于仓库根目录解析，样本和宿主配置集中在本机 JSON 文件，真实模型 ID 从配置传入。确定性的 `offline` 回放由 `node --test test/run.test.ts` 执行。
 
 | 配置字段 | 类型 | 含义和校验 |
 |---|---|---|
@@ -36,11 +36,19 @@ DSH 和 Pi 都会按合法的消息边界划分，配置值是保留目标。运
 | `sampleDir` | `string` | 默认 `.tmp/compaction-200k`。读取现有 `history.jsonl`、`questions.json`、`answers.json`、`manifest.json`。 |
 | `model` | `{ id: string; effort: string }` | 真实模式两项均必填。`id` 和 `effort` 分别是四种配置共用的模型 ID 和答题推理档位，例如 `medium`。预检按所选模型在三端的能力取交集，发现降档、替换或不支持时结束预检。 |
 | `codex` | `{ executable: string; provider: string; homeTemplate: string; maxInputTokens?: number; outputReserve?: number }` | 真实模式必填。指定固定版本二进制、provider ID 和实验专用配置目录。可提供已核实的模型输入上限或输出预留。每个尝试使用独立的 `CODEX_HOME` 和 trace 目录。 |
-| `dsh` | `{ provider: string; profile: string; homeTemplate: string }` | 真实模式必填。`provider` 是实验 profile 里由 `dsh-llm-pi-ai` 注册的路由名。两组从相同 profile 派生，仅一组覆盖 `retainTokens: 20000`。 |
+| `dsh` | `{ provider: string; profile: string; homeTemplate: string; executable?: string }` | 真实模式必填。`provider` 是实验 profile 里由 `dsh-llm-pi-ai` 注册的路由名；`executable` 缺省为 `dsh`。两组从相同 profile 派生，仅实验组覆盖 `retainTokens: 20000`。 |
 | `pi` | `{ agentDirTemplate: string }` | 真实模式必填。选择 `openai-codex` provider 下同一模型。每个尝试使用独立 agent 目录和工作目录。 |
 | `timeoutMs` | `{ prepare: number; compact: number; probe: number }` | 可省略，默认 `30000`、`600000`、`300000`；覆盖时各项须为正整数。 |
 | `smoke` | `{ firstMessage: number; lastMessage: number; questionIds: string[] }` | `smoke` 必填。消息区间按文件顺序从 1 起算，两端均包含。题号须存在，且对应证据在区间内。四组使用同一区间和题号。 |
 
+```sh
+node src/run.ts --mode smoke --config <path>
+node src/run.ts --mode full --config <path>
+node src/run.ts --mode full --config <path> --resume <run-id>
+node --test test/run.test.ts   # offline replay
+```
+
+CLI 只读取指定 JSON 配置，构造四组适配器并调用现有 `runExperiment`。配置正文、认证和模板内容不写入 stdout；运行目录和失败原因保留在 `runs/`。
 分组 ID 固定为 `codex-native`、`dsh-default`、`dsh-retain-20k`、`pi-default`。配置中的目录是凭据和宿主配置的引用。写入运行记录的配置快照保留脱敏路由、版本、影响实验的设置和配置哈希。
 
 | 样本文件 | 已有格式与读法 |
@@ -327,6 +335,7 @@ type AttemptResult = {
 | Codex 适配器 | 核对注入与回读、RPC 完成事件、远端压缩项和首笔请求用量的采集。 | 通过本机回环验收。105 项测试通过。以实际 CLI `0.174.0` 接本机 Responses 测试服务，分别核对空会话、对照组历史哈希、实验组的一次原生压缩与答题检查点。 |
 | DSH 适配器 | 核对事件回放、两种保留设置实际切点的差异和首笔请求的用量采集。 | 通过本机回环验收。116 项测试通过。以 `0.2.2-rc.5` 在回环模型的同一窗口下验证默认 26,880 和固定 20,000 token 产生不同切点，并核对答题请求中的检查点与首笔用量。 |
 | Pi 适配器 | 核对 SDK 历史回读、内置摘要检查点、保留边界和普通请求用量。 | 通过本机回环验收。2 项定向测试通过。以实际 SDK `1.8.0` 核对连续同角色消息的回读、一次内置摘要生成、切点后的原文、实际答题请求和首笔用量。 |
+| 实验入口 | 从本机 JSON 配置建立四组适配器，使用原运行器生成结果和汇总。 | 通过定向验收，入口和运行器离线回放共 38 项测试通过。 |
 | 真实路由试跑 | 用独立配置准备凭据。先核对实际模型、路由、窗口和输出预留，再从现有历史读取一段足以触发四种配置压缩的连续消息，选用出处落在该段内的现有题目。以两种 DSH 实际保留目标和 Pi 默认保留目标的最大值为下限，留出完整的可压缩旧消息。四种配置须核对历史、压缩路径、下一次普通推理的用量和得分。 | 未执行 |
 | 正式对照 | 使用已冻结的会话样本和题目。同一批跑四种压缩配置，每种各测一次空会话基线、对照组和实验组。确认完整约 200k 历史进入对照组的普通推理请求，且实验组的压缩路径、压缩后用量和答题结果都能回溯。回写实测版本、实现提交、验收基线、运行 ID、证据路径和仍待验证的情况。首轮单次观测作为描述性结果。 | 未执行 |
 

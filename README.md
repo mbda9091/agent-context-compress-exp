@@ -11,3 +11,21 @@ pnpm install --frozen-lockfile --ignore-scripts
 ```
 
 [AGENTS.md](AGENTS.md) 记录仓库结构、运行隔离和实验结果的管理方式。
+
+## 运行实验
+
+离线回放使用确定性的运行器测试。
+
+```sh
+node --test test/run.test.ts
+```
+
+真实实验从仓库根目录解析 JSON 配置路径。 [配置字段](docs/context-compaction.md#运行入口与输入协议)
+
+```sh
+node src/run.ts --mode smoke --config <path>
+node src/run.ts --mode full --config <path>
+node src/run.ts --mode full --config <path> --resume <run-id>
+```
+
+CLI 输出运行 ID 和汇总路径。任一配置缺少有效的前后配对时，以非零状态退出并保留运行目录。

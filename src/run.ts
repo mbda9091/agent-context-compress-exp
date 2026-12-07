@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { Tiktoken } from 'js-tiktoken/lite';
 import o200kBase from 'js-tiktoken/ranks/o200k_base';
@@ -1777,4 +1778,19 @@ function isAlreadyExists(error: unknown): boolean {
     'code' in error &&
     error.code === 'EEXIST'
   );
+}
+
+
+const invokedDirectly = (import.meta as ImportMeta & { main?: boolean }).main === true ||
+  (process.argv[1] !== undefined &&
+    resolve(process.argv[1]) === fileURLToPath(import.meta.url));
+
+if (invokedDirectly) {
+  try {
+    const { runCli } = await import('./cli.ts');
+    process.exitCode = await runCli(process.argv.slice(2), runExperiment, GROUP_IDS);
+  } catch {
+    process.stderr.write('cli-failed\n');
+    process.exitCode = 1;
+  }
 }
