@@ -2,13 +2,15 @@
 
 本仓库专门比较 Codex CLI、DSH 和 Pi 的上下文压缩。首轮使用约 200k token 的纯文本会话做对照，实施进度与验收记录见[实验方案](docs/context-compaction.md)。
 
-## 本地环境
+## 初始化仓库
 
-使用 Node.js 24、TypeScript 和 `package.json` 指定的 pnpm。在仓库根目录安装依赖。
+准备 Node.js 24、`package.json` 指定的 pnpm、Git 2.54.0 或更高版本，以及 `uv`。克隆后在仓库根目录运行。
 
 ```sh
-pnpm install --frozen-lockfile --ignore-scripts
+./setup.sh
 ```
+
+该命令先通过 `.security/setup.sh` 安装安全扫描器并启用仓库本地的 `pre-commit` 钩子，再按根锁文件安装实验依赖。
 
 [AGENTS.md](AGENTS.md) 记录仓库结构、运行隔离和实验结果的管理方式。
 

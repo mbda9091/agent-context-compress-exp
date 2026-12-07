@@ -2,7 +2,7 @@
 
 ## 仓库定位
 
-本仓库专门比较 Codex CLI、DSH 和 Pi 的上下文压缩。样本、分组、指标和结果统一记录在 [实验方案](docs/context-compaction.md)。使用 Node.js 24、TypeScript 和根 `package.json` 指定的 pnpm。整个仓库共用一个包和一份锁文件。依赖统一从根目录安装并提交锁文件。
+本仓库专门比较 Codex CLI、DSH 和 Pi 的上下文压缩。样本、分组、指标和结果统一记录在 [实验方案](docs/context-compaction.md)。实验代码使用 Node.js 24、TypeScript 和根 `package.json` 指定的 pnpm，共用根包和 `pnpm-lock.yaml`。运行 `./setup.sh` 安装实验依赖和本地安全扫描器。 [仓库初始化步骤](README.md#初始化仓库)
 
 ## 目录与职责
 
@@ -12,6 +12,7 @@
 | `src/` | 实验入口、用例执行和评分。每个 Agent 的进程或会话操作写在 `src/adapters/`。 |
 | `fixtures/` | 可提交的合成样本、生成器和标准答案。 |
 | `test/` | 实验代码的离线验证，例如会话回放、用量提取和答案评分。 |
+| `.security/` | 安全扫描配置、依赖锁和本地 Git 钩子的初始化入口。 |
 | `runs/` | 每次运行独立的结果目录，保存 JSONL、汇总和必要证据。 |
 | `.local/`、`.tmp/` | 独立的 Agent 运行环境和临时文件。 |
 
