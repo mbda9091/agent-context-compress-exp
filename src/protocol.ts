@@ -55,6 +55,13 @@ export type Compaction = {
   evidence: EvidenceRef[];
 };
 
+export type RequestCheck = {
+  promptSha256: string | null;
+  historySha256: string | null;
+  checkpointId: string | null;
+  evidence: EvidenceRef | null;
+};
+
 export type Probe = {
   requestId: string;
   responseId: string | null;
@@ -62,7 +69,47 @@ export type Probe = {
   finalText: string | null;
   usage: Usage | null;
   evidence: EvidenceRef[];
+  requestCheck?: RequestCheck | null;
 };
+
+export type AttemptStatus = 'ok' | 'failed' | 'missing';
+
+export type AttemptStage =
+  | 'prepare'
+  | 'import'
+  | 'compact'
+  | 'probe'
+  | 'score'
+  | 'done';
+
+export type AdapterErrorStatus = 'failed' | 'missing';
+
+export type AdapterErrorOptions = {
+  code: string;
+  status?: AdapterErrorStatus;
+  message?: string;
+  probe?: Probe | null;
+  compaction?: Compaction | null;
+  evidence?: readonly EvidenceRef[];
+};
+
+export class AdapterError extends Error {
+  status: AdapterErrorStatus;
+  code: string;
+  probe: Probe | null;
+  compaction: Compaction | null;
+  evidence: EvidenceRef[];
+
+  constructor(options: AdapterErrorOptions) {
+    super(options.message ?? options.code);
+    this.name = 'AdapterError';
+    this.status = options.status ?? 'failed';
+    this.code = options.code;
+    this.probe = options.probe ?? null;
+    this.compaction = options.compaction ?? null;
+    this.evidence = [...(options.evidence ?? [])];
+  }
+}
 
 export type HistoryCheck = {
   expectedSha256: string;
@@ -90,8 +137,8 @@ export type AttemptResult = {
   attempt: number;
   startedAt: string;
   endedAt: string;
-  status: 'ok' | 'failed' | 'missing';
-  stage: 'prepare' | 'import' | 'compact' | 'probe' | 'score' | 'done';
+  status: AttemptStatus;
+  stage: AttemptStage;
   sessionId: string | null;
   promptSha256: string;
   history: HistoryCheck | null;

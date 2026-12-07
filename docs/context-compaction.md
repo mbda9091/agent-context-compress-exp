@@ -1,6 +1,6 @@
 # 上下文压缩对比
 
-状态为**实施中**。样本读取与校验、评分与汇总已通过离线验收，下一项是运行编排与恢复。本地样本为 199,994 token、18 道题。 [历史样本与标准答案](context-compaction-sample.md)
+状态为**实施中**。样本校验、评分汇总、运行编排与恢复已通过离线验收，下一项是 Codex 适配器。本地样本为 199,994 token、18 道题。 [历史样本与标准答案](context-compaction-sample.md)
 
 ## 要回答的问题
 
@@ -245,6 +245,12 @@ type Compaction = {
   usage: { scope: 'request'; calls: Usage[] } | { scope: 'compaction'; total: Usage } | null
   evidence: EvidenceRef[]
 }
+type RequestCheck = {
+  promptSha256: string | null
+  historySha256: string | null
+  checkpointId: string | null
+  evidence: EvidenceRef | null
+}
 type Probe = {
   requestId: string
   responseId: string | null
@@ -252,6 +258,7 @@ type Probe = {
   finalText: string | null
   usage: Usage | null
   evidence: EvidenceRef[]
+  requestCheck?: RequestCheck | null
 }
 type HistoryCheck = {
   expectedSha256: string
@@ -287,7 +294,9 @@ type AttemptResult = {
 }
 ```
 
-`requestId` 优先用 provider 请求 ID，也可用具备请求级证据的宿主 ID。`requestHistorySha256` 用于对照组完整原文核对，实验组的实际请求证据随 `probe` 保存。`retainedMessageIds` 是样本消息编号，`retainedTokensEstimated` 只统计可回读的原文，值未知时为 `null`。`compaction.usage` 有逐笔证据时填 `scope: "request"`，只有压缩记录的汇总用量时填 `scope: "compaction"`，取不到填 `null`。普通用量取 `probe.usage`。答题质量只影响 `score`，有效运行可以答错全部题目。
+`requestId` 优先用 provider 请求 ID，也可用具备请求级证据的宿主 ID。适配器从普通请求证据生成 `requestCheck`，运行器核对固定提问、对照组的历史哈希或实验组的检查点。取不到对应证据时记为 `missing`。适配器可用 `AdapterError` 传回失败或缺失状态以及已取得的 `probe`、`compaction` 和证据。
+
+`retainedMessageIds` 是样本消息编号，`retainedTokensEstimated` 只统计可回读的原文，值未知时为 `null`。`compaction.usage` 有逐笔证据时填 `scope: "request"`，只有压缩记录的汇总用量时填 `scope: "compaction"`，取不到填 `null`。普通用量取 `probe.usage`。答题质量只影响 `score`，有效运行可以答错全部题目。
 
 | 终态 | 判断和例子 |
 |---|---|
@@ -297,12 +306,14 @@ type AttemptResult = {
 
 | 文件 | 主要字段与写入时机 |
 |---|---|
-| `runs/<run-id>/manifest.json` | 启动时写 `schemaVersion`、`runId`、`mode`、`startedAt`、`implementationRef`、`configSha256`、`nodeVersion`、`sample`、`groups`。`sample` 保存输入文件的三个哈希、样本来源、提问哈希、选择的消息区间和题号。`groups` 以分组 ID 为键，记录宿主版本、补丁哈希、`Route` 和压缩设置。路由预检后写入最终值，发空会话题后从各组结果核对生效值。 |
+| `runs/<run-id>/manifest.json` | 启动时写 `schemaVersion`、`runId`、`mode`、`startedAt`、`implementationRef`、`configSha256`、`adapterConfigSha256`、`nodeVersion`、`sample`、`groups`。`sample` 保存输入文件的三个哈希、选中历史的哈希、提问哈希、消息区间和题号。`groups` 以分组 ID 为键，记录宿主版本、补丁哈希、`Route` 和压缩设置。路由预检后记下已核对的能力，发空会话题后补充生效值。 |
 | `runs/<run-id>/results.jsonl` | 每次尝试结束追加一个 `AttemptResult`，用 `runId`、`group`、`branch`、`attempt` 唯一标识。已取得的数据随失败记录保留。 |
 | `runs/<run-id>/evidence/<group>/<branch>/<attempt>/` | 开始尝试前写 `attempt.json`，记录尝试 ID、分支和启动时间。这里另外按宿主存原生 trace、会话事件、请求响应和用量，结果通过 `EvidenceRef` 关联。请求证据仅写脱敏头和所需载荷。 |
 | `runs/<run-id>/summary.md` | 仅由 `manifest.json` 和 `results.jsonl` 生成，注明每项数据来源、使用的分支和尝试编号，以及成功、失败和缺失的分支数。按组展示三阶段输入、节省量、余量、原文保留和前后得分。 |
 
-运行器串行追加 JSONL，每行以 LF 结束。同一个 `runId` 只由一个运行器写入。超时先向在途操作发送取消，保存证据并关闭会话。有 `attempt.json` 且无结果行时，恢复先为该尝试补 `missing`，再递增 `attempt` 创建新会话。恢复校验清单，复用已有 `ok` 的分支，从头重新执行失败或缺失分支。汇总按分支选择最近一次成功尝试；没有成功尝试时展示最新终态。输入、配置或实现基线发生变化时新建 `runId`。
+运行器串行追加 JSONL，每行以 LF 结束。同一个 `runId` 只由一个运行器写入。超时向在途操作发送取消，保存已有证据并关闭会话。有 `attempt.json` 且无结果行时，恢复先为该尝试补 `missing`，再递增 `attempt` 创建新会话。只有缺少末尾 LF 的尾行可在恢复时截除。清单和尝试标记使用原子写入。
+
+恢复校验样本哈希、提问哈希、实现基线、配置摘要和宿主配置摘要。已有成功分支的宿主版本、provider、模型或档位发生变化时新建 `runId`。复用已有 `ok` 的分支，重新执行失败或缺失分支。汇总按分支选择最近一次成功尝试，没有成功尝试时展示最新终态。
 
 ### 实施顺序与验收
 
@@ -310,7 +321,7 @@ type AttemptResult = {
 |---|---|---|
 | 样本读取与校验 | 加载已有历史和题库，核对哈希、序列与题目出处，能从原样本取连续试跑区间。 | 通过离线验收。31 项测试通过，完整样本回读 1,165 条消息、18 道题。验证了第 29–59 条消息的连续区间与第 01、02 题，完整样本的三份文件哈希与清单一致。 |
 | 评分与汇总 | 校验回答格式和逐题得分，能从 JSONL 重建分段得分、输入用量和配对指标。 | 通过离线验收。49 项测试通过，覆盖题目评分、尝试选择、用量缺失与路由预检失败。实际样本本地复算 199,994 token，前、中、后各 6 题。 |
-| 运行编排与恢复 | 以协议回放数据核对三种分支、失败写入、恢复与汇总，用本地验证覆盖关键状态。 | 未执行 |
+| 运行编排与恢复 | 以协议回放数据核对三种分支、失败写入、恢复与汇总，用本地验证覆盖关键状态。 | 通过离线验收。84 项测试通过，覆盖一次压缩、历史回读、路由和容量核对、部分证据落盘、超时回收及恢复。 |
 | Codex 适配器 | 核对注入与回读、RPC 完成事件、远端压缩项和首笔请求用量的采集。 | 未执行 |
 | DSH 适配器 | 核对事件回放、两种保留设置实际切点的差异和首笔请求的用量采集。 | 未执行 |
 | Pi 适配器 | 核对 SDK 历史回读、内置摘要检查点、保留边界和普通请求用量。 | 未执行 |
