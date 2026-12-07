@@ -1,6 +1,6 @@
 # 上下文压缩对比
 
-状态为**实施中**。样本校验、评分汇总、运行编排与恢复已通过离线验收，下一项是 Codex 适配器。本地样本为 199,994 token、18 道题。 [历史样本与标准答案](context-compaction-sample.md)
+状态为**实施中**。样本校验、评分汇总、运行编排与恢复已通过离线验收。Codex 适配器已通过本机回环验收，下一项是 DSH 适配器。本地样本为 199,994 token、18 道题。 [历史样本与标准答案](context-compaction-sample.md)
 
 ## 要回答的问题
 
@@ -35,7 +35,7 @@ DSH 和 Pi 都会按合法的消息边界划分，配置值是保留目标。运
 | `schemaVersion` | `1` | 必填，运行配置的格式版本。 |
 | `sampleDir` | `string` | 默认 `.tmp/compaction-200k`。读取现有 `history.jsonl`、`questions.json`、`answers.json`、`manifest.json`。 |
 | `model` | `{ id: string; effort: string }` | 真实模式两项均必填。`id` 和 `effort` 分别是四种配置共用的模型 ID 和答题推理档位，例如 `medium`。预检按所选模型在三端的能力取交集，发现降档、替换或不支持时结束预检。 |
-| `codex` | `{ executable: string; provider: string; homeTemplate: string }` | 真实模式必填。指定固定版本二进制、provider ID 和实验专用配置目录。每个尝试使用独立的 `CODEX_HOME` 和 trace 目录。 |
+| `codex` | `{ executable: string; provider: string; homeTemplate: string; maxInputTokens?: number; outputReserve?: number }` | 真实模式必填。指定固定版本二进制、provider ID 和实验专用配置目录。可提供已核实的模型输入上限或输出预留。每个尝试使用独立的 `CODEX_HOME` 和 trace 目录。 |
 | `dsh` | `{ provider: string; profile: string; homeTemplate: string }` | 真实模式必填。`provider` 是实验 profile 里由 `dsh-llm-pi-ai` 注册的路由名。两组从相同 profile 派生，仅一组覆盖 `retainTokens: 20000`。 |
 | `pi` | `{ agentDirTemplate: string }` | 真实模式必填。选择 `openai-codex` provider 下同一模型。每个尝试使用独立 agent 目录和工作目录。 |
 | `timeoutMs` | `{ prepare: number; compact: number; probe: number }` | 可省略，默认 `30000`、`600000`、`300000`；覆盖时各项须为正整数。 |
@@ -130,6 +130,8 @@ Codex 的 App Server 字段以本机生成协议和离线回执为准。DSH 的�
 | 超时 | `turn/interrupt({threadId, turnId})`，前提是轮次 ID 已取得 | 保存已有响应和事件，关闭进程以结束本次尝试。再次执行从新线程重新注入。 |
 
 将 `CODEX_ROLLOUT_TRACE_ROOT` 指向本次证据目录，用同一二进制执行 `codex debug trace-reduce <bundle>`。从 `state.json` 的普通推理请求关联 `raw_request_payload_id` 和 `prepared_prompt_payload_id`，通过 `raw_payloads` 定位请求。按 trace v3 读 `.zst` shard 和分片引用，校验解析出的 payload ID。遇到 `previous_response_id` 时用 trace 的完整请求或可重建的前缀核对历史；载荷缺失记为证据缺失。远端压缩读取 `compaction_requests` 的逻辑输入、返回的压缩项和该轮检查点。该版本的压缩 trace 快照没有单列实际请求档位，缺少其他直接证据时 `compaction.effort` 写 `null`。 [App Server 协议](https://learn.chatgpt.com/docs/app-server#inject-items-into-a-thread) · [压缩分流](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/core/src/tasks/compact.rs#L49-L89) · [压缩 trace 快照](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/core/src/compact_remote_v2_attempt.rs#L240-L273) · [Rollout trace v3](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/rollout-trace/README.md)
+
+回读用注入时的消息 ID 和 rollout 顺序核对。普通请求中只排除有来源记录的宿主消息。模型、档位、提问和历史取自实际发送的请求或可追溯的完整历史前缀。`prepared_prompt_payload_id` 用于辅助诊断。实验组把检查点的替换项与下一次实际请求中的原生压缩项关联。trace 的 provider 显示名通过 App Server 的配置映射到 provider ID。输入上限和输出预留优先使用实际请求读数。
 
 ### DSH 会话事件
 
@@ -322,7 +324,7 @@ type AttemptResult = {
 | 样本读取与校验 | 加载已有历史和题库，核对哈希、序列与题目出处，能从原样本取连续试跑区间。 | 通过离线验收。31 项测试通过，完整样本回读 1,165 条消息、18 道题。验证了第 29–59 条消息的连续区间与第 01、02 题，完整样本的三份文件哈希与清单一致。 |
 | 评分与汇总 | 校验回答格式和逐题得分，能从 JSONL 重建分段得分、输入用量和配对指标。 | 通过离线验收。49 项测试通过，覆盖题目评分、尝试选择、用量缺失与路由预检失败。实际样本本地复算 199,994 token，前、中、后各 6 题。 |
 | 运行编排与恢复 | 以协议回放数据核对三种分支、失败写入、恢复与汇总，用本地验证覆盖关键状态。 | 通过离线验收。84 项测试通过，覆盖一次压缩、历史回读、路由和容量核对、部分证据落盘、超时回收及恢复。 |
-| Codex 适配器 | 核对注入与回读、RPC 完成事件、远端压缩项和首笔请求用量的采集。 | 未执行 |
+| Codex 适配器 | 核对注入与回读、RPC 完成事件、远端压缩项和首笔请求用量的采集。 | 通过本机回环验收。105 项测试通过。以实际 CLI `0.174.0` 接本机 Responses 测试服务，分别核对空会话、对照组历史哈希、实验组的一次原生压缩与答题检查点。 |
 | DSH 适配器 | 核对事件回放、两种保留设置实际切点的差异和首笔请求的用量采集。 | 未执行 |
 | Pi 适配器 | 核对 SDK 历史回读、内置摘要检查点、保留边界和普通请求用量。 | 未执行 |
 | 真实路由试跑 | 用独立配置准备凭据。先核对实际模型、路由、窗口和输出预留，再从现有历史读取一段足以触发四种配置压缩的连续消息，选用出处落在该段内的现有题目。以两种 DSH 实际保留目标和 Pi 默认保留目标的最大值为下限，留出完整的可压缩旧消息。四种配置须核对历史、压缩路径、下一次普通推理的用量和得分。 | 未执行 |

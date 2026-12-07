@@ -1,0 +1,525 @@
+#!/usr/bin/env node
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { zstdCompressSync } from 'node:zlib';
+
+const argv = process.argv.slice(2);
+if (argv[0] === '--version') {
+  process.stdout.write('codex-cli 0.174.0\n');
+  process.exit(0);
+}
+
+if (argv[0] !== 'app-server' && argv[0] !== 'debug') {
+  process.exit(0);
+}
+
+const traceRoot = process.env.CODEX_ROLLOUT_TRACE_ROOT ?? '';
+const home = process.env.CODEX_HOME ?? '';
+const logPath = process.env.FAKE_CODEX_LOG ?? '';
+
+function log(value) {
+  if (logPath) {
+    appendFileSync(logPath, JSON.stringify(value) + '\n');
+  }
+}
+if (argv[0] === 'debug' && argv[1] === 'trace-reduce') {
+  process.exit(process.env.FAKE_CODEX_TRACE_BROKEN === '1' ? 1 : 0);
+}
+
+const branch = (() => {
+  const cwd = process.cwd();
+  if (cwd.includes('/after/')) return 'after';
+  if (cwd.includes('/before/')) return 'before';
+  return 'empty';
+})();
+const model = process.env.FAKE_CODEX_MODEL ?? 'model-x';
+const effort = process.env.FAKE_CODEX_EFFORT ?? 'high';
+const provider = process.env.FAKE_CODEX_PROVIDER ?? 'fake';
+const providerDisplay = process.env.FAKE_CODEX_PROVIDER_DISPLAY ?? provider;
+const traceProvider = process.env.FAKE_CODEX_TRACE_PROVIDER ?? provider;
+const threadId = `thread-${branch}-${process.pid}`;
+const traceDir = join(traceRoot, 'trace-bundle');
+const rolloutPath = join(home, 'sessions', 'rollout.jsonl');
+mkdirSync(dirname(rolloutPath), { recursive: true });
+mkdirSync(join(traceDir, 'payloads'), { recursive: true });
+writeFileSync(rolloutPath, '');
+writeFileSync(
+  join(traceDir, 'manifest.json'),
+  JSON.stringify({
+    schema_version: 3,
+    trace_id: `trace-${process.pid}`,
+    rollout_id: `rollout-${process.pid}`,
+    root_thread_id: threadId,
+    started_at_unix_ms: Date.now(),
+    raw_event_log: 'trace.jsonl',
+    payloads_dir: 'payloads',
+  }),
+);
+
+const state = {
+  schema_version: 3,
+  trace_id: `trace-${process.pid}`,
+  rollout_id: `rollout-${process.pid}`,
+  root_thread_id: threadId,
+  threads: {},
+  codex_turns: {},
+  conversation_items: {},
+  inference_calls: {},
+  compactions: {},
+  compaction_requests: {},
+  raw_payloads: {},
+};
+let nextShard = 0;
+let nextSeq = 1;
+const imported = [];
+let activeTimer = null;
+let extraContextWritten = false;
+
+function writeState() {
+  writeFileSync(join(traceDir, 'state.json'), JSON.stringify(state));
+}
+writeState();
+
+function writePayload(id, kind, value) {
+  const body = Buffer.from(JSON.stringify(value), 'utf8');
+  const idBytes = Buffer.from(id, 'utf8');
+  const header = Buffer.alloc(10);
+  header.writeUInt16LE(idBytes.length, 0);
+  header.writeBigUInt64LE(BigInt(body.length), 2);
+  const record = Buffer.concat([header, idBytes, body]);
+  const shard = nextShard;
+  nextShard += 1;
+  writeFileSync(
+    join(traceDir, 'payloads', `${String(shard).padStart(6, '0')}.zst`),
+    zstdCompressSync(record),
+  );
+  state.raw_payloads[id] = {
+    raw_payload_id: id,
+    kind,
+    shard,
+    capture: { status: 'complete' },
+    parts: [],
+  };
+}
+
+function ensureConversationItem(id, role, text, responsesItemId = null, kind = 'message') {
+  if (state.conversation_items[id]) return;
+  state.conversation_items[id] = {
+    item_id: id,
+    responses_item_id: responsesItemId,
+    thread_id: threadId,
+    codex_turn_id: null,
+    role,
+    kind,
+    body: { parts: text === null ? [] : [{ type: 'text', text }] },
+  };
+}
+
+function messageItem(role, text) {
+  return {
+    type: 'message',
+    role,
+    content: [
+      {
+        type: role === 'user' ? 'input_text' : 'output_text',
+        text,
+      },
+    ],
+  };
+}
+
+function addProbeTrace(prompt, turnId) {
+  const requestItems = [];
+  if (branch === 'after') {
+    if (!state.conversation_items['conv-compaction']) {
+      state.conversation_items['conv-compaction'] = {
+        item_id: 'conv-compaction',
+        responses_item_id: 'item_replay_1',
+        thread_id: threadId,
+        codex_turn_id: null,
+        role: 'assistant',
+        kind: 'message',
+        body: { parts: [{ type: 'encoded', label: 'encrypted_content', value: 'opaque' }] },
+      };
+    }
+    requestItems.push(state.conversation_items['conv-compaction']);
+  }
+  for (let index = 0; index < imported.length; index += 1) {
+    const item = imported[index];
+    const id = `conv-${index}`;
+    ensureConversationItem(id, item.role, item.content[0].text, item.id);
+    if (branch !== 'after') requestItems.push(state.conversation_items[id]);
+  }
+  const promptId = 'conv-prompt';
+  ensureConversationItem(promptId, 'user', prompt, null);
+  requestItems.push(state.conversation_items[promptId]);
+
+  const fullInput = requestItems.map((item) => {
+    if (item.kind === 'compaction_marker' || item.item_id === 'conv-compaction') {
+      return { type: 'compaction', id: 'item_replay_1', encrypted_content: 'opaque' };
+    }
+    return messageItem(item.role, item.body.parts[0].text);
+  });
+  const previous = process.env.FAKE_CODEX_PREVIOUS === '1' && branch === 'before';
+  const rawNoHistory =
+    process.env.FAKE_CODEX_RAW_NO_HISTORY === '1' && branch === 'before';
+  const rawNoEffort =
+    process.env.FAKE_CODEX_RAW_NO_EFFORT === '1' && branch === 'before';
+  const request = {
+    model,
+    ...(rawNoEffort ? {} : { reasoning: { effort } }),
+    input: rawNoHistory && !previous
+      ? [messageItem('user', prompt)]
+      : fullInput,
+    ...(previous ? { previous_response_id: 'resp-prev' } : {}),
+  };
+  const prepared = { model, reasoning: { effort }, input: fullInput };
+  const requestId = `probe-request-${turnId}`;
+  const preparedId = `probe-prepared-${turnId}`;
+  writePayload(requestId, 'raw_request', request);
+  writePayload(preparedId, 'raw_request', prepared);
+  const responseId = `resp-${turnId}`;
+  state.inference_calls[`call-${turnId}`] = {
+    inference_call_id: `call-${turnId}`,
+    thread_id: threadId,
+    codex_turn_id: turnId,
+    execution: {
+      status: process.env.FAKE_CODEX_FIRST_FAIL === '1' ? 'failed' : 'completed',
+      started_seq: nextSeq++,
+      ended_seq: nextSeq++,
+    },
+    model,
+    provider_name: traceProvider,
+    response_id: responseId,
+    request_item_ids: previous
+      ? [promptId]
+      : requestItems.map((item) => item.item_id),
+    response_item_ids: [],
+    usage: {
+      input_tokens: 100,
+      cached_input_tokens: 20,
+      cache_write_input_tokens: 0,
+      output_tokens: 10,
+      reasoning_output_tokens: 0,
+    },
+    raw_request_payload_id: requestId,
+    prepared_prompt_payload_id: preparedId,
+    raw_response_payload_id: null,
+  };
+  state.codex_turns[turnId] = {
+    codex_turn_id: turnId,
+    thread_id: threadId,
+    execution: { status: 'completed', started_seq: nextSeq++, ended_seq: nextSeq++ },
+    input_item_ids: [promptId],
+  };
+  writeState();
+  return { responseId };
+}
+
+function addCompactTrace(turnId) {
+  const markerId = 'compaction-marker';
+  ensureConversationItem(markerId, 'system', null, null, 'compaction_marker');
+  if (!state.conversation_items['conv-compaction']) {
+    state.conversation_items['conv-compaction'] = {
+      item_id: 'conv-compaction',
+      responses_item_id: 'item_replay_1',
+      thread_id: threadId,
+      codex_turn_id: null,
+      role: 'assistant',
+      kind: 'message',
+      body: { parts: [{ type: 'encoded', label: 'encrypted_content', value: 'opaque' }] },
+    };
+  }
+  let replacement = ['conv-compaction'];
+  if (imported.length > 0) {
+    ensureConversationItem('conv-0', imported[0].role, imported[0].content[0].text, imported[0].id);
+    replacement = ['conv-compaction', 'conv-0'];
+  }
+  const requestId = `compact-request-${turnId}`;
+  const responseId = `compact-response-${turnId}`;
+  const request = {
+    model,
+    input: [{ type: 'compaction_trigger' }],
+  };
+  const response = {
+    output: [{ type: 'compaction', encrypted_content: 'opaque' }],
+  };
+  writePayload(requestId, 'raw_request', request);
+  writePayload(responseId, 'raw_response', response);
+  state.compaction_requests[`cr-${turnId}`] = {
+    compaction_request_id: `cr-${turnId}`,
+    compaction_id: `cp-${turnId}`,
+    thread_id: threadId,
+    codex_turn_id: turnId,
+    execution: { status: 'completed', started_seq: nextSeq++, ended_seq: nextSeq++ },
+    model,
+    provider_name: traceProvider,
+    raw_request_payload_id: requestId,
+    raw_response_payload_id: responseId,
+  };
+  state.compactions[`cp-${turnId}`] = {
+    compaction_id: `cp-${turnId}`,
+    thread_id: threadId,
+    codex_turn_id: turnId,
+    installed_at_unix_ms: Date.now(),
+    marker_item_id: markerId,
+    request_ids: [`cr-${turnId}`],
+    input_item_ids: imported.map((_, index) => `conv-${index}`),
+    replacement_item_ids: replacement,
+  };
+  writeState();
+}
+
+let nextTurn = 1;
+let nextRequest = 1;
+function send(value) {
+  process.stdout.write(JSON.stringify(value) + '\n');
+}
+function responseId(id) {
+  return process.env.FAKE_CODEX_STRING_IDS === '1' ? String(id) : id;
+}
+function result(id, value) {
+  send({ id: responseId(id), result: value });
+}
+function error(id, code) {
+  send({ id: responseId(id), error: { code, message: 'fake' } });
+}
+
+function handleTurnStart(id, params) {
+  const turnId = `turn-${nextTurn++}`;
+  const prompt = params.input?.[0]?.text ?? '';
+  log({ type: 'turn/start', turnId, prompt });
+  const { responseId } = addProbeTrace(prompt, turnId);
+  send({ method: 'turn/started', params: { threadId, turn: { id: turnId, status: 'inProgress', items: [] } } });
+  if (process.env.FAKE_CODEX_REROUTE === '1') {
+    send({
+      method: 'model/rerouted',
+      params: { threadId, turnId, fromModel: model, toModel: 'other', reason: 'test' },
+    });
+  }
+  if (process.env.FAKE_CODEX_EXTRA_COMPACT === '1') {
+    send({
+      method: 'item/completed',
+      params: {
+        threadId,
+        turnId,
+        item: { type: 'contextCompaction', id: 'extra-compaction' },
+        completedAtMs: Date.now(),
+      },
+    });
+  }
+  if (process.env.FAKE_CODEX_TOOL_CALL === '1') {
+    send({
+      method: 'item/completed',
+      params: {
+        threadId,
+        turnId,
+        item: { type: 'commandExecution', id: 'tool-call' },
+        completedAtMs: Date.now(),
+      },
+    });
+  }
+  result(id, { turn: { id: turnId, status: 'inProgress', items: [] } });
+  send({
+    method: 'rawResponse/completed',
+    params: {
+      threadId,
+      turnId,
+      responseId,
+      usage: {
+        totalTokens: 110,
+        inputTokens: 100,
+        cachedInputTokens: 20,
+        cacheWriteInputTokens: 0,
+        outputTokens: 10,
+        reasoningOutputTokens: 0,
+      },
+      usageMetadata: null,
+    },
+  });
+  send({
+    method: 'thread/tokenUsage/updated',
+    params: {
+      threadId,
+      turnId,
+      tokenUsage: {
+        total: {},
+        last: {
+          totalTokens: 110,
+          inputTokens: 100,
+          cachedInputTokens: 20,
+          cacheWriteInputTokens: 0,
+          outputTokens: 10,
+          reasoningOutputTokens: 0,
+        },
+        modelContextWindow: 200000,
+      },
+    },
+  });
+  send({
+    method: 'item/completed',
+    params: {
+      threadId,
+      turnId,
+      item: { type: 'agentMessage', id: 'answer', text: '{"Q01":"A1","Q02":"A2"}' },
+      completedAtMs: Date.now(),
+    },
+  });
+  const delayMs = Number(process.env.FAKE_CODEX_TURN_DELAY_MS ?? '0');
+  const finish = () => {
+    activeTimer = null;
+    send({
+      method: 'turn/completed',
+      params: {
+        threadId,
+        turn: { id: turnId, status: 'completed', items: [] },
+      },
+    });
+  };
+  if (delayMs > 0) {
+    activeTimer = setTimeout(finish, delayMs);
+  } else {
+    finish();
+  }
+}
+
+function handleCompact(id) {
+  const turnId = `compact-${nextTurn++}`;
+  log({ type: 'compact/start', turnId });
+  addCompactTrace(turnId);
+  send({ method: 'turn/started', params: { threadId, turn: { id: turnId, status: 'inProgress', items: [] } } });
+  send({
+    method: 'item/completed',
+    params: {
+      threadId,
+      turnId,
+      item: { type: 'contextCompaction', id: 'compaction-item' },
+      completedAtMs: Date.now(),
+    },
+  });
+  send({
+    method: 'turn/completed',
+    params: {
+      threadId,
+      turn: { id: turnId, status: 'completed', items: [] },
+    },
+  });
+  result(id, {});
+}
+
+const rl = (await import('node:readline')).createInterface({ input: process.stdin });
+rl.on('close', () => process.exit(0));
+rl.on('line', (line) => {
+  let message;
+  try { message = JSON.parse(line); } catch { return; }
+  if (message.method === 'initialized') return;
+  if (message.id === 'server-request-1' && message.error) {
+    log({ type: 'server-error-response', id: message.id });
+    return;
+  }
+  if (message.method === 'initialize') {
+    result(message.id, {
+      userAgent: 'fake',
+      codexHome: home,
+      platformFamily: 'unix',
+      platformOs: 'macos',
+    });
+    if (process.env.FAKE_CODEX_SERVER_REQUEST === '1') {
+      send({ id: 'server-request-1', method: 'execCommandApproval', params: {} });
+    }
+    if (process.env.FAKE_CODEX_EXIT_AFTER_INIT === '1') {
+      process.stdin.destroy();
+      setTimeout(() => process.exit(0), 20);
+    }
+    return;
+  }
+  if (message.method === 'config/read') {
+    result(message.id, {
+      config: {
+        model_providers: {
+          [provider]: { name: providerDisplay },
+        },
+      },
+      origins: {},
+      layers: null,
+    });
+    return;
+  }
+  if (message.method === 'model/list') {
+    if (message.params.cursor === null) {
+      result(message.id, {
+        data: [{ id: 'other-model', supportedReasoningEfforts: [{ reasoningEffort: 'low' }] }],
+        nextCursor: 'page-2',
+      });
+    } else {
+      result(message.id, {
+        data: [{
+          id: model,
+          supportedReasoningEfforts: [{ reasoningEffort: effort }],
+        }],
+        nextCursor: null,
+      });
+    }
+    return;
+  }
+  if (message.method === 'thread/start') {
+    log({ type: 'thread/start', params: message.params });
+    writeFileSync(rolloutPath, '');
+    send({ method: 'thread/started', params: { thread: { id: threadId, path: rolloutPath } } });
+    result(message.id, {
+      thread: { id: threadId, path: rolloutPath },
+      model,
+      modelProvider: provider,
+      reasoningEffort: effort,
+      cwd: process.cwd(),
+    });
+    return;
+  }
+  if (message.method === 'thread/read') {
+    result(message.id, { thread: { id: threadId, path: rolloutPath }, readState: null });
+    return;
+  }
+  if (message.method === 'thread/inject_items') {
+    const items = message.params.items ?? [];
+    log({ type: 'inject', count: items.length, bytes: JSON.stringify(items).length });
+    if (process.env.FAKE_CODEX_EXTRA_CONTEXT === '1' && !extraContextWritten) {
+      extraContextWritten = true;
+      for (const extra of [
+        { type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'context' }] },
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'environment' }] },
+      ]) {
+        appendFileSync(
+          rolloutPath,
+          JSON.stringify({ type: 'response_item', payload: extra }) + '\n',
+        );
+      }
+    }
+    for (const item of items) {
+      imported.push(item);
+      appendFileSync(
+        rolloutPath,
+        JSON.stringify({ type: 'response_item', payload: item }) + '\n',
+      );
+    }
+    result(message.id, {});
+    return;
+  }
+  if (message.method === 'thread/compact/start') {
+    handleCompact(message.id);
+    return;
+  }
+  if (message.method === 'turn/start') {
+    handleTurnStart(message.id, message.params);
+    return;
+  }
+  if (message.method === 'turn/interrupt') {
+    log({ type: 'turn/interrupt', turnId: message.params.turnId });
+    if (activeTimer !== null) {
+      clearTimeout(activeTimer);
+      activeTimer = null;
+    }
+    result(message.id, {});
+    return;
+  }
+  error(message.id, 'METHOD_NOT_FOUND');
+});
